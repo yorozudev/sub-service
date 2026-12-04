@@ -1,0 +1,10 @@
+ARG PYTHON_VERSION=3.12
+FROM python:${PYTHON_VERSION}-slim
+ENV PYTHONUNBUFFERED=1
+WORKDIR /code
+COPY requirements.txt /code/requirements.txt
+RUN pip install --no-cache-dir -r /code/requirements.txt
+COPY subscription_service /code/subscription_service
+COPY static/subscription /code/static/subscription
+COPY static/shared /code/static/shared
+CMD ["python", "-m", "subscription_service.main"]

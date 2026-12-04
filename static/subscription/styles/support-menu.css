@@ -1,0 +1,76 @@
+/* NPVPN-2224, NPVPN-2314: вид — как поддержка в веб-кабинете (макет): на мобилке значок в шапке
+   и шторка снизу, на десктопе плавающая кнопка Primary с выбором над ней. */
+.support-menu { position: relative; }
+.support-menu__icon { flex-shrink: 0; }
+
+/* Десктоп: плавающая кнопка справа внизу. Прижата к правому краю контейнера .wrapper
+   (max-width 1280px), а не окна — справа такой же отступ, как слева у сайдбара (16px). */
+.support-menu--floating { position: fixed; right: max(24px, calc((100vw - 1280px) / 2 + 16px)); bottom: 24px; z-index: 50; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.support-menu__button { display: flex; align-items: center; justify-content: center; gap: 8px; height: 52px; padding: 0 20px; border: 0; border-radius: 20px; background: var(--control-primary-bg); color: var(--control-primary-content); font-family: var(--font-family); font-size: 16px; font-weight: 500; cursor: pointer; text-decoration: none; transition: background-color .15s; }
+.support-menu__button:hover { background: var(--control-primary-hover-bg); }
+.support-menu__button:active { background: var(--control-primary-pressed-bg); }
+/* Чат ↔ крестик: одна иконка гаснет с поворотом, другая проявляется. */
+.support-menu__swap { position: relative; width: 20px; height: 20px; }
+.support-menu__swap .support-menu__icon { position: absolute; inset: 0; transition: opacity .2s, transform .2s; }
+.support-menu__swap .support-menu__icon--close { opacity: 0; transform: rotate(-90deg) scale(.5); }
+[aria-expanded="true"] > .support-menu__swap .support-menu__icon:not(.support-menu__icon--close) { opacity: 0; transform: rotate(90deg) scale(.5); }
+[aria-expanded="true"] > .support-menu__swap .support-menu__icon--close { opacity: 1; transform: none; }
+
+/* Выпадающий выбор: скругление 24, поля 16, между пунктами 8. Белая подложка с тенью,
+   пункты серые: серое на сером терялось на фоне страницы — открытое по ?support=open
+   меню не замечали (как в вебе). */
+.support-menu__list { order: -1; display: flex; flex-direction: column; gap: 8px; min-width: 240px; box-sizing: border-box; padding: 16px; border-radius: 24px; background: var(--surface); }
+.support-menu__list:not(.support-menu__list--sheet) { box-shadow: 0 8px 32px rgba(0, 0, 0, .16); }
+.support-menu__list[hidden] { display: none; }
+.support-menu__item { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; padding: 12px 16px; border: 0; border-radius: 20px; background: var(--control-secondary-bg); color: var(--text-primary); font-family: var(--font-family); font-size: 14px; font-weight: 600; line-height: 20px; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background-color .15s; }
+.support-menu__item:hover { background: var(--control-secondary-hover-bg); }
+.support-menu__item:active { background: var(--control-secondary-pressed-bg); }
+.support-menu__item:disabled { opacity: .5; cursor: default; }
+/* NPVPN-2256: пока грузится чат — спиннер на месте иконки «Написать в чат», как в вебе;
+   синий, как на странице «Пожалуйста, подождите». */
+.is-loading > .support-menu__icon { display: none; }
+.is-loading > .support-menu__spinner { display: flex; flex-shrink: 0; color: var(--blue); animation: support-menu-spin 1s linear infinite; }
+@keyframes support-menu-spin { to { transform: rotate(360deg); } }
+.support-menu__status { margin: 0; font-size: 13px; font-weight: 400; color: var(--text-secondary); }
+/* Под «Написать в чат». width 0 + min-width 100%: подпись не расширяет меню,
+   а переносится по его ширине — иначе меню прыгало при ошибке. */
+.support-menu__item-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.support-menu__item .support-menu__status { width: 0; min-width: 100%; white-space: normal; }
+
+/* Мобилка: значок 24px в шапке страницы. */
+.support-menu__icon-btn { display: flex; padding: 0; border: 0; background: none; color: var(--text-primary); cursor: pointer; transition: opacity .15s; }
+.support-menu__icon-btn:hover { opacity: .7; }
+.support-menu__icon-btn:disabled { opacity: .5; cursor: default; }
+/* Только чат: ошибка — под значком. */
+.support-menu--header .support-menu__list:not(.support-menu__list--sheet) { position: absolute; top: calc(100% + 8px); right: 0; z-index: 50; }
+.page-header__actions { display: flex; align-items: center; gap: 20px; flex-shrink: 0; }
+
+/* Шторка «Как хотите связаться»: затемнение — --overlay-scrim (светлая тема — чёрный 20%), выезжает снизу, уезжает обратно (is-closing).
+   Выше нижнего меню (.floating-nav, z-index 100), ниже модалок (.modal-overlay, 999). */
+.support-menu__list--sheet { position: fixed; inset: 0; z-index: 200; justify-content: flex-end; min-width: 0; padding: 0; border-radius: 0; background: var(--overlay-scrim); animation: support-menu-fade-in .3s ease-out; transition: opacity .3s; }
+.support-menu__sheet { box-sizing: border-box; width: 100%; padding: 24px 16px max(42px, env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; background: var(--surface); animation: support-menu-sheet-in .3s ease-out; transition: transform .3s ease-out; }
+.support-menu__list--sheet.is-closing { opacity: 0; pointer-events: none; }
+.support-menu__list--sheet.is-closing .support-menu__sheet { transform: translateY(100%); }
+/* фокус при открытии — на самой шторке (tabindex="-1"), рамка ей не нужна */
+.support-menu__sheet:focus { outline: none; }
+@keyframes support-menu-fade-in { from { opacity: 0; } }
+@keyframes support-menu-sheet-in { from { transform: translateY(100%); } }
+.support-menu__sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.support-menu__sheet-title { margin: 0; font-family: var(--font-family); font-size: 20px; font-weight: 600; line-height: 1.2; letter-spacing: -0.04em; color: var(--text-primary); }
+/* -4px: поле для пальца не увеличивает строку заголовка (высота шторки — по макету). */
+.support-menu__close { display: flex; margin: -4px; padding: 4px; border: 0; background: none; color: var(--text-secondary); cursor: pointer; transition: opacity .15s; }
+.support-menu__close:hover { opacity: .7; }
+.support-menu__options { display: flex; flex-direction: column; gap: 8px; }
+/* Пункты шторки — Button / Secondary, высота 60. */
+.support-menu__sheet .support-menu__item { min-height: 60px; padding: 20px 16px; background: var(--control-secondary-bg); }
+.support-menu__sheet .support-menu__item:hover { background: var(--control-secondary-hover-bg); }
+.support-menu__sheet .support-menu__item:active { background: var(--control-secondary-pressed-bg); }
+/* Пока открыта шторка, страница под ней не прокручивается. */
+body.support-sheet-open { overflow: hidden; }
+
+@media (min-width: 1024px) {
+  .support-menu--header { display: none; }
+}
+@media (max-width: 1023px) {
+  .support-menu--floating { display: none; }
+}

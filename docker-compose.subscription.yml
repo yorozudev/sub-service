@@ -1,0 +1,19 @@
+services:
+  subscription:
+    image: npvpn/subscription:dev-test
+    build:
+      context: .
+      dockerfile: Dockerfile.subscription
+    restart: always
+    env_file: .env.subscription
+    environment:
+      # Постоянный путь по умолчанию; можно переопределить переменной окружения Compose.
+      SUBSCRIPTION_REPLICA_PATH: ${SUBSCRIPTION_REPLICA_PATH:-/data/subscription.sqlite3}
+    network_mode: host
+    volumes:
+      # Токены, последние конфиги, tombstones и outbox. Каталог не публиковать.
+      - /var/lib/npvpn-subscription:/data
+      # Нужно только при TLS непосредственно на subscription service.
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      # Опциональный каталог кастомной страницы подписки.
+      - /var/lib/marzban/subscription:/var/lib/marzban/subscription:ro

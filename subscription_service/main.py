@@ -11,7 +11,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -22,6 +22,7 @@ from .control import (
     request_payload,
     unavailable_response,
 )
+from .not_found import local_not_found
 from .replica import Replica
 from .sync import fetch_and_cache, sync_worker
 
@@ -310,8 +311,49 @@ async def legacy_subscription(token: str, request: Request):
 )
 async def legacy_client_subscription(token: str, client_type: str, request: Request):
     if client_type not in _CLIENT_TYPES:
-        raise HTTPException(status_code=404, detail="Not Found")
+        return local_not_found(request)
     return await render_subscription(token, request, client_type)
+
+
+@app.api_route(
+    settings.PUBLIC_PREFIX,
+    methods=["GET", "HEAD"],
+    include_in_schema=False,
+)
+@app.api_route(
+    f"{settings.PUBLIC_PREFIX}/",
+    methods=["GET", "HEAD"],
+    include_in_schema=False,
+)
+async def subscription_without_token(request: Request):
+    require_legacy_links()
+    return local_not_found(request)
+
+
+@app.api_route(
+    f"{settings.PUBLIC_PREFIX}//{{rest:path}}",
+    methods=["GET", "HEAD"],
+    include_in_schema=False,
+)
+async def subscription_empty_token(rest: str, request: Request):
+    require_legacy_links()
+    return local_not_found(request)
+
+
+@app.api_route(
+    f"{settings.PUBLIC_PREFIX}/{{token}}/{{rest:path}}",
+    methods=["GET", "HEAD"],
+    include_in_schema=False,
+)
+async def subscription_unknown_path(token: str, rest: str, request: Request):
+    require_legacy_links()
+    # Catch-all не должен перехватывать штатный redirect_slashes для рабочих
+    # ссылок. Неизвестный путь со слешем остаётся 404, а не бесконечным redirect.
+    if rest.endswith("/") and rest[:-1] in (_CLIENT_TYPES | {"info", "usage"}):
+        return RedirectResponse(
+            str(request.url.replace(path=request.url.path[:-1])), status_code=307
+        )
+    return local_not_found(request)
 
 
 def run() -> None:

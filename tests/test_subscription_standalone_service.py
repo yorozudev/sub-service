@@ -136,6 +136,75 @@ def test_head_preserves_headers_without_body(monkeypatch):
     assert response.headers["subscription-userinfo"]
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/sub",
+        "/sub/",
+        f"/sub/{TOKEN}/unknown-client",
+        f"/sub/{TOKEN}/a/b/c",
+        "/sub//v2ray",
+        "/sub//a/b",
+    ],
+)
+def test_malformed_link_gets_local_html_404_without_panel(monkeypatch, path):
+    configure_panel(monkeypatch)
+    fail_panel(monkeypatch)
+    response = client.get(path, headers={"Accept": "text/html"})
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("text/html")
+    assert "Страница не найдена" in response.text
+    assert "retry-after" not in response.headers
+
+
+def test_malformed_link_gets_empty_404_for_vpn_client(monkeypatch):
+    configure_panel(monkeypatch)
+    fail_panel(monkeypatch)
+    response = client.get("/sub/", headers={"Accept": "application/json"})
+    assert response.status_code == 404
+    assert response.content == b""
+
+
+def test_malformed_link_head_has_no_body(monkeypatch):
+    configure_panel(monkeypatch)
+    fail_panel(monkeypatch)
+    response = client.head("/sub/", headers={"Accept": "text/html"})
+    assert response.status_code == 404
+    assert response.content == b""
+    assert response.headers["content-type"].startswith("text/html")
+
+
+@pytest.mark.parametrize(
+    ("path", "location"),
+    [
+        (f"/sub/{TOKEN}/v2ray/", f"http://testserver/sub/{TOKEN}/v2ray"),
+        (f"/sub/{TOKEN}/info/", f"http://testserver/sub/{TOKEN}/info"),
+        (
+            f"/sub/{TOKEN}/usage/?start=2026-01-01",
+            f"http://testserver/sub/{TOKEN}/usage?start=2026-01-01",
+        ),
+    ],
+)
+def test_known_trailing_slash_still_redirects(path, location):
+    response = client.get(path, follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(
+    "path",
+    [f"/sub/{TOKEN}/unknown-client/", f"/sub/{TOKEN}/a/b/"],
+)
+def test_unknown_trailing_slash_remains_404(path):
+    response = client.get(path, headers={"Accept": "text/html"})
+    assert response.status_code == 404
+    assert "Страница не найдена" in response.text
+
+
+def test_malformed_link_catch_all_is_last_route():
+    assert app.routes[-1].path.endswith("/{token}/{rest:path}")
+
+
 def test_legacy_links_can_be_disabled(monkeypatch):
     monkeypatch.setattr(settings, "LEGACY_LINK_ENABLED", False)
     response = client.get(f"/sub/{TOKEN}")

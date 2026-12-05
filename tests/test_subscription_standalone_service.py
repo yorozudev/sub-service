@@ -154,6 +154,9 @@ def test_malformed_link_gets_local_html_404_without_panel(monkeypatch, path):
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("text/html")
     assert "Страница не найдена" in response.text
+    assert "/statics/subscription/styles/fonts.css?v=1" in response.text
+    assert "{{" not in response.text
+    assert "{%" not in response.text
     assert "retry-after" not in response.headers
 
 

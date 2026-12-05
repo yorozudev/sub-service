@@ -11,8 +11,14 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from . import settings
@@ -22,12 +28,12 @@ from .control import (
     request_payload,
     unavailable_response,
 )
-from .not_found import local_not_found
 from .replica import Replica
 from .sync import fetch_and_cache, sync_worker
 
 mimetypes.add_type("font/woff2", ".woff2")
 _replica: Replica | None = None
+_templates = Jinja2Templates(directory=settings.SUBSCRIPTION_STATIC_DIR)
 
 
 def get_replica() -> Replica:
@@ -96,6 +102,22 @@ _STALE_NOTICE = (
     "Панель временно недоступна: показаны последние синхронизированные данные. "
     "Удалённые устройства будут отключены после восстановления связи.</div>"
 )
+
+
+def local_not_found(request: Request) -> Response:
+    """Общий шаблон 404: браузеру HTML, VPN-клиентам и API — пустой ответ."""
+    if "text/html" not in request.headers.get("accept", ""):
+        return Response(status_code=404)
+    html = _templates.get_template("not_found.html").render(
+        sub_statics="/statics/subscription/",
+        static_v="1",
+        home_url=None,
+        show_ads=False,
+    )
+    return HTMLResponse(
+        content=b"" if request.method == "HEAD" else html,
+        status_code=404,
+    )
 
 
 def require_legacy_links() -> None:

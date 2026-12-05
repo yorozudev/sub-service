@@ -1,9 +1,6 @@
 services:
   subscription:
-    image: npvpn/subscription:dev-test
-    build:
-      context: .
-      dockerfile: Dockerfile.subscription
+    image: ghcr.io/yorozudev/sub-service:latest
     restart: always
     env_file: .env.subscription
     environment:

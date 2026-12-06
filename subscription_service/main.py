@@ -99,8 +99,8 @@ _BODY_TAG = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 _STALE_NOTICE = (
     '<div style="position:relative;z-index:10000;padding:10px 16px;text-align:center;'
     'background:#fff3cd;color:#664d03;font:14px/1.4 sans-serif">'
-    "Панель временно недоступна: показаны последние синхронизированные данные. "
-    "Удалённые устройства будут отключены после восстановления связи.</div>"
+    "Показаны последние синхронизированные данные."
+    "Все новые изменения будут применены при следующей синхронизации.</div>"
 )
 
 

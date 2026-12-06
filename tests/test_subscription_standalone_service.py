@@ -20,9 +20,33 @@ HWID = "test-hwid-1"
 @pytest.fixture(autouse=True)
 def isolated_replica(tmp_path, monkeypatch):
     main._replica = Replica(tmp_path / "replica.sqlite3")
+    main._rate_limit_buckets.clear()
+    main._rate_limit_last_cleanup = 0.0
     monkeypatch.setattr(settings, "SYNC_ENABLED", False)
     yield
     main._replica = None
+    main._rate_limit_buckets.clear()
+
+
+def test_subscription_rate_limit_prevents_panel_requests(monkeypatch):
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "RATE_LIMIT_REQUESTS", 2)
+    monkeypatch.setattr(settings, "RATE_LIMIT_WINDOW", 60.0)
+
+    def unexpected_request(*_args, **_kwargs):
+        raise AssertionError("Rate-limited request must not reach panel")
+
+    monkeypatch.setattr(control.requests, "post", unexpected_request)
+    headers = {"Accept": "application/json"}
+    assert client.get("/sub/", headers=headers).status_code == 404
+    assert client.get("/sub/", headers=headers).status_code == 404
+
+    limited = client.get(f"/sub/{TOKEN}", headers=headers)
+    assert limited.status_code == 429
+    assert limited.text == "Too Many Requests"
+    assert 1 <= int(limited.headers["retry-after"]) <= 60
+    assert limited.headers["cache-control"] == "no-store"
+    assert client.get("/healthz").status_code == 200
 
 
 def upstream_response(

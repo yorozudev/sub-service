@@ -6,6 +6,7 @@ import asyncio
 import json
 import mimetypes
 import re
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -67,6 +68,59 @@ app = FastAPI(
     openapi_url=None,
     lifespan=lifespan,
 )
+
+# Единый in-memory limiter достаточен для текущего однопроцессного Uvicorn.
+# IP определяет Uvicorn ProxyHeadersMiddleware: доверенный локальный reverse proxy
+# может передать реальный адрес, а произвольный внешний X-Forwarded-For — нет.
+_rate_limit_buckets: dict[str, tuple[float, int]] = {}
+_rate_limit_last_cleanup = 0.0
+
+
+def _rate_limit_retry_after(client_ip: str) -> int:
+    global _rate_limit_last_cleanup
+    if not settings.RATE_LIMIT_ENABLED:
+        return 0
+
+    now = time.monotonic()
+    window = settings.RATE_LIMIT_WINDOW
+    if now - _rate_limit_last_cleanup >= window:
+        expired = [
+            ip
+            for ip, (started_at, _) in _rate_limit_buckets.items()
+            if now - started_at >= window
+        ]
+        for ip in expired:
+            del _rate_limit_buckets[ip]
+        _rate_limit_last_cleanup = now
+
+    started_at, count = _rate_limit_buckets.get(client_ip, (now, 0))
+    if now - started_at >= window:
+        _rate_limit_buckets[client_ip] = (now, 1)
+        return 0
+    if count >= settings.RATE_LIMIT_REQUESTS:
+        return max(1, int(window - (now - started_at) + 0.999))
+
+    _rate_limit_buckets[client_ip] = (started_at, count + 1)
+    return 0
+
+
+@app.middleware("http")
+async def subscription_rate_limit(request: Request, call_next):
+    path = request.url.path
+    prefix = settings.PUBLIC_PREFIX
+    if prefix and (path == prefix or path.startswith(f"{prefix}/")):
+        client_ip = request.client.host if request.client else "unknown"
+        retry_after = _rate_limit_retry_after(client_ip)
+        if retry_after:
+            return PlainTextResponse(
+                "Too Many Requests",
+                status_code=429,
+                headers={
+                    "Retry-After": str(retry_after),
+                    "Cache-Control": "no-store",
+                },
+            )
+    return await call_next(request)
 
 # Сначала специфичный каталог страницы подписки, затем общие favicon/locales.
 if settings.SUBSCRIPTION_STATIC_DIR.is_dir():

@@ -33,6 +33,13 @@ PUBLIC_ORIGIN = (
     .rstrip("/")
 )
 
+# Базовая защита публичных subscription endpoint от перебора token и флуда.
+RATE_LIMIT_ENABLED = env_bool("SUBSCRIPTION_RATE_LIMIT_ENABLED", True)
+RATE_LIMIT_REQUESTS = max(1, int(os.getenv("SUBSCRIPTION_RATE_LIMIT_REQUESTS", "120")))
+RATE_LIMIT_WINDOW = max(
+    1.0, float(os.getenv("SUBSCRIPTION_RATE_LIMIT_WINDOW", "60"))
+)
+
 # Автономная read-model и очередь записей. Это единственное постоянное состояние
 # публичного сервиса; общие DB/Redis панели ему по-прежнему не нужны.
 REPLICA_PATH = Path(

@@ -121,6 +121,9 @@
           // ?v= — версия статики (config.subscription_statics_version): поменялась картинка —
           // новый адрес, иначе браузер покажет старую иконку из кэша
           getAppIcon(app) {
+            if (app?.id === 'app4') {
+              return '{{ sub_statics }}assets/dodo.svg?v={{ static_v }}';
+            }
             if (this.isHappApp(app)) {
               return '{{ sub_statics }}assets/happ.svg?v={{ static_v }}';
             }
@@ -695,7 +698,7 @@ get alternativeApps() {
                   {# NPVPN-2362: приложения недоступны в российском App Store — до кнопок скачивания
                      ведём на инструкцию Happ по смене региона Apple ID (скриншоты, видео, обновляют сами).
                      Тот же текст, что в вебе (src/constants/instructionsInfo.ts). #}
-                  <template x-if="currentPlatform === 'ios' || currentPlatform === 'macos'">
+                  <template x-if="clientApps.show_app_store_notice !== false && (currentPlatform === 'ios' || currentPlatform === 'macos')">
                     <div class="setup-notice">
                       <svg class="setup-notice__icon" width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="16" fill="var(--yellow)"/><path d="M16 14.5V22.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/><circle cx="16" cy="10" r="1.6" fill="#FFFFFF"/></svg>
                       <div class="setup-notice__body">

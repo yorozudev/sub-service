@@ -17,6 +17,12 @@ def test_dodo_icon_is_mapped_to_app4():
     assert ElementTree.parse(DODO_ICON).getroot().tag.endswith("svg")
 
 
+def test_dodo_device_user_agent_has_readable_name():
+    template = TEMPLATE.read_text(encoding="utf-8")
+
+    assert "if (userAgent.toLowerCase().includes('dodoapp')) return 'DoDoApp';" in template
+
+
 def test_app_store_notice_respects_setting_and_supports_cached_legacy_payload():
     template = TEMPLATE.read_text(encoding="utf-8")
 

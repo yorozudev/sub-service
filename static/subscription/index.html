@@ -211,7 +211,31 @@
             { id: 'Linux', name: 'Linux', platform: 'linux' },
             { id: 'TV', name: 'TV', platform: 'androidtv' },
           ],
+          isPlatformEnabled(platform) {
+            const enabled = this.clientApps.enabled_platforms;
+            return !Array.isArray(enabled) || enabled.includes(platform);
+          },
+
+          detectClientPlatform() {
+            const ua = navigator.userAgent || '';
+            if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) {
+              return 'ios';
+            }
+            if (/Android/i.test(ua)) {
+              return /Android TV|Google TV|SmartTV|AFT[A-Z0-9]+/i.test(ua) ? 'androidtv' : 'android';
+            }
+            if (/Windows/i.test(ua)) return 'windows';
+            if (/Macintosh|Mac OS X/i.test(ua)) return 'macos';
+            if (/Linux/i.test(ua)) return 'linux';
+            return null;
+          },
+
           init() {
+            const detectedPlatform = this.detectClientPlatform();
+            if (detectedPlatform && this.isPlatformEnabled(detectedPlatform)) {
+              const detectedOs = this.osOptions.find(os => os.platform === detectedPlatform);
+              if (detectedOs) this.selectedOs = detectedOs.id;
+            }
             document.title = `${this.user.username} - Настройка VPN`;
               this.$nextTick(() => {
                 const qrMainContainer = document.getElementById('qrcode-main');
@@ -252,6 +276,9 @@
           },
           get deviceCount() {
             return this.devices.length;
+          },
+          get visibleOsOptions() {
+            return this.osOptions.filter(os => !os.platform || this.isPlatformEnabled(os.platform));
           },
           get currentOs() {
             return this.osOptions.find(os => os.id === this.selectedOs) || this.osOptions[0];
@@ -668,7 +695,7 @@ get alternativeApps() {
           {% else %}
           <main x-show="currentPage === 'settings'" class="space-y-4">
             <div class="platforms-list">
-              <template x-for="os in osOptions" :key="os.id">
+              <template x-for="os in visibleOsOptions" :key="os.id">
                   <button
                       @click="selectedOs = os.id"
                       class="platform-btn"

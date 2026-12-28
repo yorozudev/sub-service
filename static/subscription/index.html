@@ -1,6 +1,13 @@
 {# NPVPN-2315: одна страница на все состояния подписки. expired/limited/revoked.html задают
    page_state и включают этот шаблон; без него — обычная страница. #}
 {% set page_state = page_state | default("") %}
+{% from "apple-install.html" import app_install_list, ios_install, mac_install %}
+{% macro copy_key_button(label='Копировать ключ', show_manual_copy=false) %}
+  <button type="button" class="text-btn copy-key-btn" @click="copyToClipboard(user.subscription_url{% if show_manual_copy %}, undefined, true{% endif %})">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M16 3H4V16" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 7H20V19C20 20.1046 19.1046 21 18 21H10C8.89543 21 8 20.1046 8 19V7Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>{{ label }}</span>
+  </button>
+{% endmacro %}
 <!DOCTYPE html>
 <html lang="ru">
   <head>
@@ -17,19 +24,23 @@
     <link rel="preload" href="{{ sub_statics }}fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="{{ sub_statics }}fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="icon" href="data:,">
-    <script defer src="/statics/vendor/js/alpinejs.js"></script>
+    {# qrcode.min.js и qr-code.js — строго до Alpine (NPVPN-2368): defer-скрипты выполняются по порядку,
+       а Alpine стартует сразу после своего и рисует QR в init(). Подключённый после Alpine QRCode иногда
+       не успевал загрузиться — «QRCode is not defined», вместо кода один логотип до перезагрузки. #}
     <script defer src="/statics/vendor/js/qrcode.min.js"></script>
+    <script defer src="{{ sub_statics }}scripts/qr-code.js?v={{ static_v }}"></script>
+    <script defer src="/statics/vendor/js/alpinejs.js"></script>
     <script defer src="{{ sub_statics }}scripts/cabinet-link.js?v={{ static_v }}"></script>
-    {# Опрос статуса — по состоянию, как было на отдельных страницах: обычная перезагружается при
-       достижении лимита и отзыве токена, «лимит» — когда устройство освободилось, «истекла» — при
-       смене статуса. «Устарел» не опрашиваем: /info отвечает 404, и страница перезагружалась бы вечно. #}
+    {# Смена статуса перезагружает страницу. При достижении или освобождении лимита
+       обновляем вкладки. На страницах, где виден ключ, 404 также означает, что страницу
+       нужно обновить. «Ключ устарел» не опрашиваем: /info продолжит отвечать 404. #}
     {% if page_state != "revoked" %}
     <script defer src="{{ sub_statics }}scripts/status-poll.js?v={{ static_v }}"
       data-info-url="/{{ sub_path }}/{{ token }}/info"
       data-initial-status="{{ user.status.value }}"
       {% if page_state == "limited" %}data-device-limit-mode="cleared"
       {% elif not page_state %}data-device-limit-mode="reached"
-      data-reload-on-gone="true"
+      {% endif %}{% if page_state in ("", "limited") %}data-reload-on-gone="true"
       {% endif %}data-interval-ms="30000"></script>
     {% endif %}
     <script id="devices-data" type="application/json">{{ devices_json | safe }}</script>
@@ -45,11 +56,18 @@
       }).then(res => {
         let supportAccount = res.headers.get("X-Custom-SUPPORT_ACCOUNT");
       });
+      {# NPVPN-2499: на отозванном адресе текущий ключ не показываем — ни в HTML, ни в скрипте. #}
+      {% if page_state == "revoked" %}
+      const sub = "";
+      let fullUrl = "";
+      {% else %}
       const sub = "{{ user.subscription_url }}";
       let fullUrl = `{{ user.subscription_url }}`;
       if (sub && sub.startsWith('/')) {
         fullUrl = `${window.location.origin}${sub}`;
       }
+      {% endif %}
+      const serviceName = {{ service_name | default("VPN") | tojson }};
       const userData = {
         username: "{{ user.username }}",
         subscription_url: fullUrl,
@@ -79,8 +97,7 @@
           pageState: '{{ page_state }}',
           // вкладка по макету: истекла/устарел — «Тариф», лимит — «Устройства»
           currentPage: '{{ "tariff" if page_state in ("expired", "revoked") else ("devices" if page_state == "limited" else "settings") }}',
-          // clientApps: {{ client_apps | tojson }},
-          clientApps: JSON.parse('{{ client_apps | tojson | safe }}'),
+          clientApps: {{ client_apps | tojson }},
 
           devices: initialDevices,
           deviceLimit: Number("{{ user.device_limit or 0 }}"),
@@ -92,9 +109,16 @@
           toastKind: 'success',
           toastVisible: false,
           toastTimer: null,
+          toastReturnFocus: null,
+          isSharing: false,
+          shareFeedback: '',
+          hasShownShareHint: false,
 
           selectedClient: null,
-
+          iosRegionOpen: false,
+          macMenu: null,
+          incyMacDownloads: null,
+          incyManifestRequest: null,
 
           selectClient(app) {
               this.selectedClient = app.id;
@@ -136,6 +160,55 @@
             return null;
           },
 
+          isFileDownload(url) {
+            let path = '';
+            try {
+              path = new URL(url).pathname.toLowerCase();
+            } catch {
+              return false;
+            }
+            return /\.(apk|appimage|deb|dmg|exe|msi|pkg|rpm|tar\.gz|tgz|zip)$/.test(path);
+          },
+
+          installLinkKind(url) {
+            if (this.isFileDownload(url)) return 'file';
+            let host = '';
+            try {
+              host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+            } catch {
+              return 'site';
+            }
+            if (host === 'play.google.com' || host === 'apps.apple.com' || host === 'itunes.apple.com') return 'store';
+            return 'site';
+          },
+
+          linksWithUrl(app) {
+            return (app?.install || []).filter((link) => link?.url);
+          },
+
+          // Сайт становится значком, только когда рядом уже есть магазин или файл.
+          siteLinkAsIcon(app) {
+            const sites = this.linksWithUrl(app).filter((link) => this.installLinkKind(link.url) === 'site');
+            const actions = this.linksWithUrl(app).filter((link) => this.installLinkKind(link.url) !== 'site');
+            return sites.length === 1 && actions.length > 0 ? sites[0] : null;
+          },
+
+          installButtons(app) {
+            const icon = this.siteLinkAsIcon(app);
+            return this.linksWithUrl(app).filter((link) => link !== icon);
+          },
+
+          installButtonLabel(app, link, kind) {
+            const name = app?.name || '';
+            if (kind === 'file') return `Скачать ${name}`;
+            if (kind === 'site') {
+              const sites = this.linksWithUrl(app).filter((item) => this.installLinkKind(item.url) === 'site');
+              if (sites.length > 1) return `Сайт ${this.downloadLabel(name, link?.region)}`;
+              return `Сайт ${name}`;
+            }
+            return this.downloadLabel(name, link?.region);
+          },
+
           openRevokeModal(device) {
             this.selectedDevice = device;
             this.showRevokeModal = true;
@@ -147,8 +220,8 @@
           },
 
           isPcOs(os) {
-            const lower = (os || '').toLowerCase();
-            return lower.includes('windows') || lower.includes('linux') || lower.includes('pc');
+            const lower = (os || '').toLowerCase().trim();
+            return /windows|linux|pc|mac\s*os|macintosh|darwin/.test(lower) || lower === 'mac';
           },
 
           formatUserAgent(userAgent) {
@@ -170,29 +243,42 @@
           },
 
           // текст остаётся, пока уведомление плавно уходит; прячет только toastVisible
-          showToast(text, kind = 'success') {
+          showToast(text, kind, returnFocus) {
             clearTimeout(this.toastTimer);
             this.toast = text;
             this.toastKind = kind;
+            this.toastReturnFocus = returnFocus;
             this.toastVisible = true;
             this.toastTimer = setTimeout(() => this.hideToast(), 3000);
           },
 
           hideToast() {
             clearTimeout(this.toastTimer);
+            if (document.activeElement === this.$refs.toastClose) {
+              this.toastReturnFocus?.focus({ preventScroll: true });
+            }
             this.toastVisible = false;
+            this.toastReturnFocus = null;
           },
 
           async revokeDevice(deviceId) {
             this.revokingId = deviceId;
             try {
-              const response = await fetch(`/{{ sub_path }}/{{ token }}/devices/${deviceId}/revoke`);
-              if (!response.ok) throw new Error(`revoke failed: ${response.status}`);
+              // Защитная страница CDN может прийти с кодом 200. Панель подтверждает отзыв только кодом 204.
+              const response = await fetch(`/{{ sub_path }}/{{ token }}/devices/${deviceId}/revoke`, {
+                referrerPolicy: 'no-referrer',
+              });
+              if (response.status !== 204) throw new Error(`revoke failed: ${response.status}`);
               this.devices = this.devices.filter((device) => device.id !== deviceId);
-              // лимит: освободили место — сервер покажет обычную страницу. Строго меньше лимита, как
-              // «cleared» в status-poll.js: сервер считает лимит достигнутым при устройств ≥ лимита
-              if (this.pageState === 'limited' && this.deviceLimit > 0 && this.devices.length < this.deviceLimit) {
+              // Как в /info для status-poll.js, место занимают только активные устройства.
+              if (this.pageState === 'limited' && this.freeDeviceSlots > 0) {
+                window.history.replaceState({
+                  ...window.history.state,
+                  subscriptionDeviceRemoval: { stayOnDevices: this.limitedDevices.length > 0 }
+                }, '');
                 window.location.reload();
+              } else {
+                this.showToast('Устройство удалено', 'success');
               }
             } catch {
               alert('Не удалось удалить устройство. Попробуйте ещё раз.');
@@ -217,8 +303,8 @@
           },
 
           detectClientPlatform() {
-            const ua = navigator.userAgent || '';
-            if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) {
+            const ua = globalThis.navigator?.userAgent || '';
+            if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && globalThis.navigator?.maxTouchPoints > 1)) {
               return 'ios';
             }
             if (/Android/i.test(ua)) {
@@ -237,20 +323,22 @@
               if (detectedOs) this.selectedOs = detectedOs.id;
             }
             document.title = `${this.user.username} - Настройка VPN`;
-              this.$nextTick(() => {
-                const qrMainContainer = document.getElementById('qrcode-main');
-                if (qrMainContainer) {
-                  qrMainContainer.innerHTML = '';
-                  new QRCode(qrMainContainer, {
-                    text: this.user.subscription_url,
-                    width: 200,
-                    height: 200,
-                    correctLevel: QRCode.CorrectLevel.H
-                  });
-                }
-              });
+              if (window.history.state?.subscriptionDeviceRemoval) {
+                  const { subscriptionDeviceRemoval, ...historyState } = window.history.state;
+                  window.history.replaceState(historyState, '');
+                  if (subscriptionDeviceRemoval.stayOnDevices && this.pageState === '') this.currentPage = 'devices';
+                  this.showToast('Устройство удалено', 'success');
+              }
+              // QR с логотипом одной картинкой — scripts/qr-code.js (NPVPN-2368)
+              this.$nextTick(() => window.renderSubscriptionQr(
+                document.getElementById('qrcode-main'), this.user.subscription_url
+              ));
 
               this.$watch('currentPlatform', () => {
+                  this.shareFeedback = '';
+                  this.iosRegionOpen = false;
+                  this.macMenu = null;
+                  if (this.currentPlatform === 'macos') this.loadIncyMacDownloads();
                   this.selectedClient = null;
                   this.$nextTick(() => {
                       const apps = this.availableApps;
@@ -279,6 +367,37 @@
           },
           get visibleOsOptions() {
             return this.osOptions.filter(os => !os.platform || this.isPlatformEnabled(os.platform));
+          },
+          get activeDeviceCount() {
+            return this.activeDevices.length;
+          },
+          get freeDeviceSlots() {
+            return this.deviceLimit > 0 ? Math.max(0, this.deviceLimit - this.activeDeviceCount) : null;
+          },
+          get isDeviceLimitReached() {
+            return this.freeDeviceSlots === 0;
+          },
+          get deviceAccessHint() {
+            if (!this.isDeviceLimitReached) {
+              return 'Чтобы вернуть доступ, обновите подписку на устройстве';
+            }
+            const devicesToRemove = this.activeDeviceCount - this.deviceLimit + 1;
+            const form = new Intl.PluralRules('ru').select(devicesToRemove);
+            const words = form === 'one' ? 'подключённое устройство'
+              : form === 'few' ? 'подключённых устройства' : 'подключённых устройств';
+            return `Освободите место: удалите ${devicesToRemove} ${words}`;
+          },
+          get activeDevices() {
+            return this.devices.filter(device => device.status === 'active');
+          },
+          get limitedDevices() {
+            return this.devices.filter(device => device.status === 'limited');
+          },
+          get deviceGroups() {
+            return [
+              { status: 'active', devices: this.activeDevices },
+              { status: 'limited', devices: this.limitedDevices },
+            ].filter(group => group.devices.length > 0);
           },
           get currentOs() {
             return this.osOptions.find(os => os.id === this.selectedOs) || this.osOptions[0];
@@ -347,8 +466,116 @@ get alternativeApps() {
           deeplink(app) {
             return `${app.scheme}://add/${this.user.subscription_url}`;
           },
-          regionLabel(region) {
-            return region === 'ru' ? 'Для России' : (region === 'global' ? 'Global' : 'Скачать');
+          downloadLabel(name, region) {
+            if (!region || region === 'default') return name;
+            const label = region === 'ru' ? 'Россия' : region === 'global' ? 'другие страны' : region;
+            return `${name} (${label})`;
+          },
+          appleApp(app) {
+            return [app.id, app.scheme].map(value => value?.toLowerCase())
+              .find(value => value === 'happ' || value === 'incy');
+          },
+          macArchitecture(url) {
+            const file = url.pathname.split('/').pop()?.toLowerCase() || '';
+            if (/[-_.](arm64|aarch64)(?=[-_.]|$)/.test(file)) return 'arm64';
+            if (/[-_.](intel|x64|x86_64|amd64)(?=[-_.]|$)/.test(file)) return 'intel';
+          },
+          macOptions(app) {
+            const kind = this.appleApp(app);
+            const direct = [];
+            const store = [];
+            const seen = new Set();
+            const architectures = new Set();
+            const incyReleases = 'https://github.com/INCY-DEV/incy-platforms/releases/download';
+            const appStore = {
+              happ: 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215',
+              incy: 'https://apps.apple.com/us/app/incy/id6756943388',
+            };
+            const officialSites = { happ: 'https://happ.info/', incy: 'https://incy.cc/' };
+            const officialSite = kind ? officialSites[kind] : undefined;
+            const officialHost = officialSite ? new URL(officialSite).hostname : undefined;
+            const officialHomePaths = kind === 'happ' ? ['', '/en', '/ru', '/zh', '/fa'] : [''];
+            const architectureLabels = { arm64: 'Apple Silicon', intel: 'Intel' };
+            const architectureDescriptions = { arm64: 'Mac с чипом Apple M-серии', intel: 'Mac с процессором Intel' };
+            for (const { url, region } of app.install || []) {
+              if (seen.has(url)) continue;
+              seen.add(url);
+              let parsed;
+              try { parsed = new URL(url); } catch { continue; }
+              if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+              if (parsed.hostname === 'apps.apple.com' || parsed.hostname === 'itunes.apple.com') {
+                store.push({ url, region });
+              } else {
+                if (parsed.hostname.replace(/^www\./, '') === officialHost && !parsed.port && !parsed.search &&
+                    officialHomePaths.includes(parsed.pathname.replace(/\/$/, ''))) continue;
+                const arch = kind === 'incy' ? this.macArchitecture(parsed) : undefined;
+                if (arch) architectures.add(arch);
+                direct.push({ url, arch });
+              }
+            }
+            if (kind && !store.some(link => link.region !== 'ru') && !seen.has(appStore[kind])) {
+              store.push({ url: appStore[kind], region: 'global' });
+            }
+            if (kind === 'happ' && !direct.length) {
+              direct.push({ url: 'https://github.com/Happ-proxy/happ-desktop/releases/latest/download/Happ.macOS.universal.dmg' });
+            }
+            if (kind === 'incy') {
+              const order = ['arm64', 'intel', undefined];
+              for (const arch of ['arm64', 'intel']) {
+                if (!architectures.has(arch)) {
+                  direct.push({ url: this.incyMacDownloads?.[arch] || `${incyReleases}/desktop-v3.9.5/incy-macos-${arch}.dmg`, arch });
+                }
+              }
+              direct.sort((a, b) => order.indexOf(a.arch) - order.indexOf(b.arch));
+            }
+            return {
+              app, kind, officialSite,
+              needsManifest: kind === 'incy' && architectures.size < 2,
+              direct: direct.map(({ url, arch }) => ({
+                url, label: architectureLabels[arch], description: architectureDescriptions[arch],
+              })),
+              store: store.map(({ url, region }) => ({ url, label: this.downloadLabel('App Store', region) })),
+            };
+          },
+          get macPrimaryOptions() {
+            return this.primaryApps.map(app => this.macOptions(app));
+          },
+          get macAlternativeOptions() {
+            return this.alternativeApps.map(app => this.macOptions(app));
+          },
+          loadIncyMacDownloads() {
+            if (this.incyManifestRequest || this.incyMacDownloads ||
+                !this.availableApps.some(app => this.macOptions(app).needsManifest)) return;
+            this.incyManifestRequest = (async () => {
+              try {
+                const response = await fetch('https://raw.githubusercontent.com/INCY-DEV/incy-platforms/main/RELEASE.json', {
+                  credentials: 'omit', referrerPolicy: 'no-referrer',
+                });
+                if (!response.ok) return;
+                const macos = (await response.json())?.desktop?.macos;
+                const downloads = {};
+                for (const arch of ['arm64', 'intel']) {
+                  const url = macos?.[arch];
+                  const prefix = 'https://github.com/INCY-DEV/incy-platforms/releases/download/';
+                  if (typeof url === 'string' && url.startsWith(prefix) &&
+                      /^desktop-v[\w.-]+\/incy-macos-(arm64|intel)\.dmg$/.test(url.slice(prefix.length)) &&
+                      this.macArchitecture(new URL(url)) === arch) {
+                    downloads[arch] = url;
+                  }
+                }
+                this.incyMacDownloads = downloads;
+              } catch {
+                // Пока манифест недоступен, работают запасные ссылки.
+              } finally {
+                this.incyManifestRequest = null;
+              }
+            })();
+          },
+          macMenuOpen(app, type) {
+            return this.macMenu?.appId === app.id && this.macMenu?.type === type;
+          },
+          toggleMacMenu(app, type) {
+            this.macMenu = this.macMenuOpen(app, type) ? null : { appId: app.id, type };
           },
           get statusText() {
             const statuses = {
@@ -441,10 +668,52 @@ get alternativeApps() {
               return app ? app.scheme : null;
           },
 
+          get shareData() {
+            return {
+              text: [
+                `Подключение к ${serviceName}`,
+                'Откройте ссылку на нужном устройстве и следуйте инструкции:',
+                this.user.subscription_url,
+              ].join('\n\n'),
+            };
+          },
+
+          get canShareKey() {
+            return !!this.user.subscription_url
+              && typeof navigator.share === 'function'
+              && (navigator.canShare?.(this.shareData) ?? true);
+          },
+
+          showShareHintOnce() {
+            if (this.hasShownShareHint) return;
+            this.hasShownShareHint = true;
+            this.shareFeedback = 'hint';
+          },
+
+          async shareKey() {
+            if (!this.canShareKey || this.isSharing) return;
+            this.shareFeedback = '';
+            this.isSharing = true;
+            try {
+              await navigator.share(this.shareData);
+              // Windows может завершить share() при открытии меню, до выбора или отмены.
+              if (/Windows NT/i.test(navigator.userAgent)) this.showShareHintOnce();
+            } catch (error) {
+              if (error instanceof DOMException && error.name === 'AbortError') {
+                this.showShareHintOnce();
+              } else {
+                this.shareFeedback = 'error';
+              }
+            } finally {
+              this.isSharing = false;
+            }
+          },
+
           // Буфер обмена браузер даёт не везде: только по https, а встроенные окна приложений
           // (мессенджеры, VPN-клиенты) иногда его запрещают. Тогда — старый способ через выделение текста,
           // не вышло и так — уведомление об ошибке, а не тишина.
-          async copyToClipboard(text, message = 'Ключ скопирован') {
+          async copyToClipboard(text, message = 'Ключ скопирован', showManualCopy = false) {
+            const returnFocus = document.activeElement;
             let copied = false;
             try {
               await navigator.clipboard.writeText(text);
@@ -453,9 +722,12 @@ get alternativeApps() {
               copied = this.copyWithSelection(text);
             }
             if (copied) {
-              this.showToast(message);
+              if (text === this.user.subscription_url) this.shareFeedback = '';
+              this.showToast(message, 'success', returnFocus);
+            } else if (showManualCopy && text) {
+              this.shareFeedback = 'copy-error';
             } else {
-              this.showToast('Не удалось скопировать', 'error');
+              this.showToast('Не удалось скопировать', 'error', returnFocus);
             }
           },
 
@@ -482,8 +754,8 @@ get alternativeApps() {
   </head>
   <body>
     <div x-data="subscriptionManager" x-init="init()" x-cloak class="wrapper">
-      {# Уведомление «скопировано» (NPVPN-2315): вверху экрана поверх всего, само скрывается через 3 с #}
-      <div class="toast" role="status" :class="{ 'toast--visible': toastVisible }" :aria-hidden="!toastVisible">
+      {# Уведомление вверху экрана поверх всего. Само скрывается через 3 с. #}
+      <div class="toast" role="status" :class="{ 'toast--visible': toastVisible }" :inert="toastVisible ? null : ''">
         <svg x-show="toastKind === 'success'" class="toast__icon" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <circle cx="12" cy="11.9999" r="9" fill="#2FC26E" />
           <path d="M15 10L11 14L9 12" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="white" />
@@ -494,7 +766,7 @@ get alternativeApps() {
           <path d="M14 10L10 14M10 10L14 14" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
         <span class="toast__text" x-text="toast"></span>
-        <button type="button" class="toast__close" aria-label="Закрыть" @click="hideToast()">
+        <button type="button" class="toast__close" x-ref="toastClose" aria-label="Закрыть" @click="hideToast()">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 7L12 12M12 12L17 17M12 12L7 17M12 12L17 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
@@ -574,9 +846,7 @@ get alternativeApps() {
               {{ account_btn }}
             </div>
           {% endset %}
-          {# Инфокарточка (NPVPN-2315): что случилось и что делать. kind: revoked — «вставьте новый ключ»
-             («Тариф» и вместо «Настроек»: старый ключ не работает), expired — «оплатите» («Тариф»),
-             devices — «войдите в кабинет, чтобы подключить больше» («Устройства» на лимите). #}
+          {# Инфокарточка (NPVPN-2315) используется на «Тарифе» и под списком устройств. #}
           {# Основная кнопка состояния: истекла и есть оплата — «Оплатить» (ссылку собирает бэк,
              resolve_pay_url: только http(s)), иначе «Войти в личный кабинет», если он есть.
              Одна на инфоблок и заглушку «Настроек», чтобы не разошлись. #}
@@ -588,7 +858,7 @@ get alternativeApps() {
             {%- endif -%}
           {% endmacro %}
           {% macro info_card(kind) %}
-            <div class="state-card">
+            <div class="state-card"{% if kind == "devices" %} x-cloak x-show="{{ 'isDeviceLimitReached || limitedDevices.length > 0' if web_url or bot_url else 'isDeviceLimitReached && limitedDevices.length === 0' }}"{% endif %}>
               <svg class="state-card__icon" width="56" height="56" viewBox="0 0 56 56" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                 <circle cx="28" cy="27.9999" r="21" fill="#F99E0B" />
                 <rect x="28" y="18.6666" width="0.0233333" height="0.0233333" stroke="white" stroke-width="7" stroke-linejoin="round" />
@@ -604,7 +874,7 @@ get alternativeApps() {
                 {%- elif web_url or bot_url -%}
                   Чтобы подключить больше устройств&nbsp;— войдите в&nbsp;личный кабинет
                 {%- else -%}
-                  Чтобы подключить новое устройство&nbsp;— удалите одно из&nbsp;подключённых
+                  Если все места заняты, освободите место в&nbsp;лимите. Затем добавьте или обновите подписку в&nbsp;VPN-приложении
                 {%- endif -%}
               </p>
               {% set pay = kind == "expired" and pay_url %}
@@ -618,12 +888,10 @@ get alternativeApps() {
               {% endif %}
             </div>
           {% endmacro %}
-          {% set state_card %}{% if page_state %}{{ info_card("devices" if page_state == "limited" else page_state) }}{% endif %}{% endset %}
-          {# В состояниях на «Настройках» заглушка сама говорит, что случилось: заголовка нет (макет),
-             на мобилке остаются значки поддержки и кабинета, на ПК шапки нет совсем. #}
-          <div x-show="currentPage === 'settings'" class="page-header{{ ' page-header--mobile-only' if page_state }}">
-            <div class="page-header__top{{ ' page-header__top--actions-only' if page_state }}">
-              {% if not page_state %}
+          {% set show_setup = page_state not in ("expired", "revoked") %}
+          <div x-show="currentPage === 'settings'" class="page-header{{ ' page-header--mobile-only' if not show_setup }}">
+            <div class="page-header__top{{ ' page-header__top--actions-only' if not show_setup }}">
+              {% if show_setup %}
                 <h2 class="page-title">Как настроить VPN</h2>
                 {{ header_actions }}
               {% elif page_state == "expired" and pay_url %}
@@ -651,22 +919,20 @@ get alternativeApps() {
               {{ header_actions }}
             </div>
           </div>
-          <div x-show="currentPage === 'devices' && deviceCount > 0" class="page-header">
+          <div x-show="currentPage === 'devices' && deviceCount > 0" class="page-header page-header--devices">
             <div class="page-header__top">
               <h2 class="page-title">Мои устройства</h2>
               {{ header_actions }}
             </div>
             <p class="device-count">
-               Подключено <span x-text="deviceCount"></span>
-              <span x-show="deviceLimit > 0">
-                из <span x-text="deviceLimit"></span></span>
-              {%- if page_state == "limited" %}&nbsp;— лимит устройств достигнут{% endif %}
+              Подключено <span x-text="activeDeviceCount"></span><span x-show="deviceLimit > 0">
+                из <span x-text="deviceLimit"></span></span><span
+                x-show="isDeviceLimitReached"
+              >&nbsp;— лимит устройств <span x-text="activeDeviceCount > deviceLimit ? 'превышен' : 'достигнут'"></span></span>
             </p>
           </div>
     
-          {% if page_state %}
-          {# Заглушка «Настроек» в состояниях: QR и инструкции тут не сработают (ключ устарел, подписка
-             истекла, лимит) — говорим, что сделать. Вид — как «Нет активной подписки» в вебе. #}
+          {% if not show_setup %}
           <main x-show="currentPage === 'settings'" class="state-fallback-main">
             <div class="state-fallback">
               <div class="state-fallback__icon">
@@ -677,16 +943,14 @@ get alternativeApps() {
                 </svg>
               </div>
               <h3 class="state-fallback__title">
-                {%- if page_state == "revoked" %}Ключ доступа устарел{% elif page_state == "expired" %}Подписка истекла{% else %}Лимит устройств достигнут{% endif -%}
+                {%- if page_state == "revoked" %}Ключ доступа устарел{% else %}Подписка истекла{% endif -%}
               </h3>
               <p class="state-fallback__text">
                 {%- set has_cabinet = web_url or bot_url -%}
                 {%- if page_state == "revoked" -%}
                   {%- if has_cabinet %}Войдите в&nbsp;личный кабинет, чтобы получить новый ключ{% else %}Получите новый ключ, чтобы подключить устройство{% endif -%}
-                {%- elif page_state == "expired" -%}
-                  Оплатите подписку, чтобы подключить устройство
                 {%- else -%}
-                  {%- if has_cabinet %}Удалите устройство или увеличьте лимит в&nbsp;личном кабинете{% else %}Удалите одно из&nbsp;подключённых устройств, чтобы подключить новое{% endif -%}
+                  Оплатите подписку, чтобы подключить устройство
                 {%- endif -%}
               </p>
               {{ main_action(page_state) }}
@@ -707,12 +971,56 @@ get alternativeApps() {
             </div>
     
             <div x-show="selectedOs === 'QR'" class="qr-wrapper">
-                <p class="qr-title">Отсканируйте для подключения другого устройства</p>
-                {# QR с логотипом «VPN» по центру — как реферальный QR бота (src/utils/ref_qr.py, та же
-                   картинка): уровень коррекции H восстанавливает закрытый логотипом центр (~8% площади; 56px — с запасом, 60+ на плотном коде уже не всегда читается) #}
+                <div class="qr-heading">
+                  <h3 class="qr-title">Подключите другое устройство</h3>
+                  <p class="qr-subtitle">Один ключ для всех устройств с учётом лимита тарифа</p>
+                </div>
+                {# QR с логотипом «VPN» по центру — одна картинка, рисует scripts/qr-code.js (как
+                   реферальный QR бота, src/utils/ref_qr.py) #}
                 <div class="qr-code">
-                  <div id="qrcode-main"></div>
-                  <img class="qr-code__logo" src="{{ sub_statics }}assets/qr-logo.png?v={{ static_v }}" alt="" width="56" height="56">
+                  <div id="qrcode-main" data-logo-src="{{ sub_statics }}assets/qr-logo.png?v={{ static_v }}"></div>
+                </div>
+                <div class="qr-transfer">
+                  <div class="qr-actions">
+                    {{ copy_key_button('Скопировать ключ', show_manual_copy=true) }}
+                    <button type="button" class="text-btn qr-share-btn" x-show="canShareKey" :disabled="isSharing" @click="shareKey()">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+                        <path d="m8.6 10.5 6.8-4m-6.8 7 6.8 4"/>
+                      </svg>
+                      <span>Отправить ключ</span>
+                    </button>
+                  </div>
+                  <p class="qr-transfer__description" x-show="!shareFeedback && user.subscription_url" x-text="canShareKey
+                    ? 'Отправьте ключ на другое устройство, чтобы подключить VPN без Telegram'
+                    : 'Скопируйте ключ и отправьте его по почте или через мессенджер. Telegram не нужен.'"></p>
+                  <div class="setup-notice qr-share-feedback" x-show="shareFeedback">
+                    <svg class="setup-notice__icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>
+                    </svg>
+                    <div class="qr-share-feedback__body">
+                      <p class="setup-notice__text" role="status" x-show="shareFeedback !== 'copy-error'">
+                        <span x-show="shareFeedback === 'hint'">Вы также можете скопировать ключ и отправить его по почте или через мессенджер</span>
+                        <span x-show="shareFeedback === 'error'">
+                          <strong class="qr-share-feedback__title">Не удалось отправить ключ</strong>
+                          Скопируйте его и отправьте вручную.
+                        </span>
+                      </p>
+                      <div x-show="shareFeedback === 'copy-error'">
+                        <p class="setup-notice__text" role="alert">
+                          <strong class="qr-share-feedback__title">Не удалось скопировать ключ</strong>
+                          Выделите и скопируйте его вручную.
+                        </p>
+                        <input type="text" class="qr-share-feedback__link" aria-label="Ссылка подписки"
+                          :value="user.subscription_url" readonly @focus="$event.target.select()">
+                      </div>
+                    </div>
+                    <button type="button" class="qr-share-feedback__close" aria-label="Закрыть подсказку" @click="shareFeedback = ''">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                        <path d="m7 7 10 10M17 7 7 17"/>
+                      </svg>
+                    </button>
+                  </div>
                 </div>
             </div>
     
@@ -745,24 +1053,18 @@ get alternativeApps() {
                         </a>
                       </div>
                     </div>
+                  <template x-if="currentPlatform === 'ios'">
+                    {{ ios_install() }}
+                  </template>
+                  <template x-if="currentPlatform === 'macos'">
+                    {{ mac_install() }}
                   </template>
 
-                  <div class="app-chips" x-show="primaryApps.length">
-                    <template x-for="app in primaryApps" :key="app.id">
-                      <a
-                        :href="app.install?.[0]?.url"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="app-chip"
-                        @click="selectedClient = app.id"
-                      >
-                        <template x-if="getAppIcon(app)">
-                          <img class="app-chip__icon" :src="getAppIcon(app)" alt="" width="16" height="16">
-                        </template>
-                        <span x-text="app.name"></span>
-                      </a>
-                    </template>
-                  </div>
+                  <template x-if="primaryApps.length && currentPlatform !== 'ios' && currentPlatform !== 'macos'">
+                    <div class="app-chips">
+                      {{ app_install_list('primaryApps') }}
+                    </div>
+                  </template>
 
                   {# команда apt — только для .deb: для AppImage, rpm и прочего она ничего не установит #}
                   <template x-if="selectedOs === 'Linux' && linuxDebUrl">
@@ -780,20 +1082,11 @@ get alternativeApps() {
                     </div>
                   </template>
 
-                  <template x-if="alternativeApps.length && currentPlatform !== 'androidtv'">
+                  <template x-if="alternativeApps.length && !['ios', 'macos', 'androidtv'].includes(currentPlatform)">
                     <div class="setup-card__group">
                       <p class="setup-card__label">Также подойдут</p>
                       <div class="app-chips">
-                        <template x-for="app in alternativeApps" :key="app.id">
-                          <a
-                            :href="app.install[0].url"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            class="app-chip"
-                            @click="selectedClient = app.id"
-                            x-text="app.name"
-                          ></a>
-                        </template>
+                        {{ app_install_list('alternativeApps') }}
                       </div>
                     </div>
                   </template>
@@ -812,10 +1105,7 @@ get alternativeApps() {
                         x-text="`Добавить ключ в ${selectedApp.name}`"
                       ></a>
                     </template>
-                    <button type="button" class="text-btn copy-key-btn" @click="copyToClipboard(user.subscription_url)">
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M16 3H4V16" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 7H20V19C20 20.1046 19.1046 21 18 21H10C8.89543 21 8 20.1046 8 19V7Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                      <span>Копировать ключ</span>
-                    </button>
+                    {{ copy_key_button() }}
                   </div>
                 </section>
               </template>
@@ -863,67 +1153,80 @@ get alternativeApps() {
                 <dd x-text="termText"></dd>
                 <dt>Устройства</dt>
                 {# живой счётчик: после удаления устройства обновляется без перезагрузки #}
-                <dd x-text="deviceLimit > 0 ? `${deviceCount} из ${deviceLimit}` : deviceCount">{% if user.device_limit %}{{ devices|length }} из {{ user.device_limit }}{% else %}{{ devices|length }}{% endif %}</dd>
+                {% set active_count = devices | selectattr("status", "equalto", "active") | list | length %}
+                <dd x-text="deviceLimit > 0 ? `${activeDeviceCount} из ${deviceLimit}` : activeDeviceCount">{{ active_count }}{% if user.device_limit %} из {{ user.device_limit }}{% endif %}</dd>
               </dl>
             </div>
-            {% if page_state in ("expired", "revoked") %}{{ state_card }}{% endif %}
+            {% if page_state in ("expired", "revoked") %}{{ info_card(page_state) }}{% endif %}
           </main>
     
           <main x-show="currentPage === 'devices'" :class="{ 'main--centered': deviceCount === 0 }">
-            <div class="devices-list" x-show="devices.length > 0">
-              <template x-for="device in devices" :key="device.id">
-                <div class="device-card">
-                  <div class="device-card__left">
-                    <div class="device-card__icon">
-                      <template x-if="isPcOs(device.device_os)">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                          <rect x="2" y="17" width="20" height="3" rx="1" stroke-width="2"/>
-                          <rect x="3" y="5" width="18" height="12" rx="1" stroke-width="2"/>
-                          <path d="M14 6L10 6" stroke-width="2" stroke-linecap="round"/>
-                        </svg>
-                      </template>
-                      <template x-if="!isPcOs(device.device_os)">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                          <rect x="6" y="2" width="12" height="20" rx="3" stroke-width="2"/>
-                          <path d="M14 3L10 3" stroke-width="2" stroke-linecap="round"/>
-                        </svg>
-                      </template>
-                    </div>
+            <div class="device-groups" x-show="deviceCount > 0">
+              <template x-for="group in deviceGroups" :key="group.status">
+                <section class="device-group">
+                  <template x-if="group.status === 'limited'">
+                    <header class="device-group__header">
+                      <h3 class="device-group__title" x-text="`${isDeviceLimitReached ? 'Сверх лимита' : 'Без доступа к VPN'} · ${group.devices.length}`"></h3>
+                      {% if page_state not in ("revoked", "expired") %}
+                      <p class="device-group__hint" x-text="deviceAccessHint"></p>
+                      {% endif %}
+                    </header>
+                  </template>
+                  <div class="devices-list">
+                    <template x-for="device in group.devices" :key="device.id">
+                      <div class="device-card">
+                        <div class="device-card__left">
+                          <div class="device-card__icon">
+                            <template x-if="isPcOs(device.device_os)">
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                                <rect x="2" y="17" width="20" height="3" rx="1" stroke-width="2"/>
+                                <rect x="3" y="5" width="18" height="12" rx="1" stroke-width="2"/>
+                                <path d="M14 6L10 6" stroke-width="2" stroke-linecap="round"/>
+                              </svg>
+                            </template>
+                            <template x-if="!isPcOs(device.device_os)">
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                                <rect x="6" y="2" width="12" height="20" rx="3" stroke-width="2"/>
+                                <path d="M14 3L10 3" stroke-width="2" stroke-linecap="round"/>
+                              </svg>
+                            </template>
+                          </div>
 
-                    <div class="device-card__info">
-                      <div class="device-card__name" x-text="device.device_model"></div>
+                          <div class="device-card__info">
+                            <div class="device-card__name" x-text="device.device_model"></div>
 
-                      <div class="device-card__os">
-                          <span x-text="device.device_os"></span>
-                          <template x-if="device.user_agent">
-                              <span x-text="' • ' + formatUserAgent(device.user_agent)"></span>
-                          </template>
-                          <template x-if="!device.user_agent">
-                              <span x-text="' • Неизвестно'"></span>
-                          </template>
+                            <div class="device-card__os" :class="{ 'device-card__os--limited': group.status === 'limited' }">
+                              <span x-text="device.device_os"></span>
+                              <span x-show="device.user_agent" x-text="device.user_agent ? ' · ' + formatUserAgent(device.user_agent) : ''"></span>
+                              <span class="device-card__limit-notice" x-show="group.status === 'limited'"> · Без доступа к VPN</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {# ключ устарел / подписка истекла — сервер удаление отклоняет (403), кнопку не показываем #}
+                        {% if page_state not in ("revoked", "expired") %}
+                        <button
+                          type="button"
+                          class="device-card__delete"
+                          title="Удалить устройство"
+                          :aria-label="`Удалить устройство ${device.device_model}`"
+                          :disabled="revokingId === device.id"
+                          @click="openRevokeModal(device)"
+                        >
+                          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                            <path d="M7 7L12 12M12 12L17 17M12 12L7 17M12 12L17 7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" />
+                          </svg>
+                        </button>
+                        {% endif %}
                       </div>
-                    </div>
+                    </template>
                   </div>
-    
-                  {# ключ устарел / подписка истекла — сервер удаление отклоняет (403), кнопку не показываем #}
-                  {% if page_state not in ("revoked", "expired") %}
-                  <button
-                    type="button"
-                    class="device-card__delete"
-                    title="Удалить устройство"
-                    :disabled="revokingId === device.id"
-                    @click="openRevokeModal(device)"
-                  >
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                      <path d="M7 7L12 12M12 12L17 17M12 12L7 17M12 12L17 7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" />
-                    </svg>
-                  </button>
-                  {% endif %}
-                </div>
+                </section>
               </template>
-
             </div>
-            {% if page_state == "limited" %}{{ state_card }}{% endif %}
+            {% if page_state == "limited" or (not page_state and devices | selectattr("status", "equalto", "limited") | first) %}
+              {{ info_card("devices") }}
+            {% endif %}
     
             <div class="empty-devices" x-show="devices.length === 0">
               <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">

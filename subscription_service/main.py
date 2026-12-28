@@ -153,8 +153,8 @@ _BODY_TAG = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 _STALE_NOTICE = (
     '<div style="position:relative;z-index:10000;padding:10px 16px;text-align:center;'
     'background:#fff3cd;color:#664d03;font:14px/1.4 sans-serif">'
-    "Показаны последние синхронизированные данные."
-    "Все новые изменения будут применены при следующей синхронизации.</div>"
+    "Показаны последние синхронизированные данные. "
+    "Изменения будут применены при следующей синхронизации.</div>"
 )
 
 
@@ -189,6 +189,8 @@ def _page_with_local_devices(
     public_devices = [
         {
             "id": device["id"],
+            # Control API отдаёт каталог только активных устройств; новый UI группирует по status.
+            "status": device.get("status") or "active",
             "device_model": device.get("device_model") or "Неизвестная модель",
             "device_os": device.get("device_os") or "Неизвестно",
             "ver_os": device.get("ver_os") or "",

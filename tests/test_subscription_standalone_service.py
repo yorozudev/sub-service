@@ -396,6 +396,7 @@ def test_queued_revoke_hides_device_and_blocks_cached_config(monkeypatch):
     assert stale_page.status_code == 200
     assert b"iPhone" not in stale_page.content
     assert b"Pixel" in stale_page.content
+    assert b'"status": "active"' in stale_page.content
     assert "последние синхронизированные данные".encode() in stale_page.content
     info = client.get(f"/sub/{TOKEN}/info")
     assert info.status_code == 200

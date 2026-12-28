@@ -27,17 +27,29 @@ def test_npvpn_2695_limited_keeps_setup_and_polls_token_revocation():
     assert "Отправить ключ" in TEMPLATE
     assert 'id="qrcode-main"' in TEMPLATE
     assert "{% else %}Лимит устройств достигнут{% endif %}" not in TEMPLATE
-    limited_poll = TEMPLATE.split('{% if page_state == "limited" %}', 1)[1].split("></script>", 1)[0]
+    limited_poll = TEMPLATE.split('{% if page_state == "limited" %}', 1)[1].split(
+        "></script>", 1
+    )[0]
     assert 'data-device-limit-mode="cleared"' in limited_poll
     assert 'data-reload-on-gone="true"' in limited_poll
 
 
 def test_apple_instructions_and_stable_qr_are_included():
-    assert 'from "apple-install.html" import app_install_list, ios_install, mac_install' in TEMPLATE
+    assert (
+        'from "apple-install.html" import app_install_list, ios_install, mac_install'
+        in TEMPLATE
+    )
     assert (TEMPLATE_DIR / "apple-install.html").is_file()
     assert (TEMPLATE_DIR / "scripts" / "qr-code.js").is_file()
     assert TEMPLATE.index("scripts/qr-code.js") < TEMPLATE.index("alpinejs.js")
     assert "window.renderSubscriptionQr" in TEMPLATE
+    notice = re.search(
+        r'<template x-if="([^"]*)">\s*<div class="setup-notice">(.*?)</template>',
+        TEMPLATE,
+        re.DOTALL,
+    )
+    assert notice, "Apple notice должна закрываться собственным template"
+    assert '<template x-if="currentPlatform' not in notice.group(2)
 
 
 def test_status_poll_ignores_invalid_json_and_hides_referrer():
@@ -49,4 +61,7 @@ def test_status_poll_ignores_invalid_json_and_hides_referrer():
 
 def test_subservice_bs_visibility_rule_is_preserved():
     assert "show_bs_access" not in TEMPLATE
-    assert "return this.user.bs_monthly_limit_total > 0 || this.user.bs_monthly_used > 0;" in TEMPLATE
+    assert (
+        "return this.user.bs_monthly_limit_total > 0 || this.user.bs_monthly_used > 0;"
+        in TEMPLATE
+    )

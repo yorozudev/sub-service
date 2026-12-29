@@ -143,3 +143,4 @@ def test_analytics_static_page_contains_tab_and_date_controls():
     assert "analyticsStart" in html and "analyticsEnd" in html
     assert "refreshDeviceNames" in html
     assert "Переименовать" not in html
+    assert "расход измерен на выходной ноде" not in html

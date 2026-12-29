@@ -114,7 +114,7 @@ class Replica:
                     str(payload.get("client_type") or "")
                     or f"ua:{payload.get('user_agent') or ''}"
                 )
-        elif operation == "usage":
+        elif operation in {"usage", "analytics"}:
             variant = f"{payload.get('start') or ''}:{payload.get('end') or ''}"
         else:
             variant = ""

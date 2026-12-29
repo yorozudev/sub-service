@@ -122,6 +122,7 @@ async def subscription_rate_limit(request: Request, call_next):
             )
     return await call_next(request)
 
+
 # Сначала специфичный каталог страницы подписки, затем общие favicon/locales.
 if settings.SUBSCRIPTION_STATIC_DIR.is_dir():
     app.mount(
@@ -191,6 +192,7 @@ def _page_with_local_devices(
             "id": device["id"],
             # Control API отдаёт каталог только активных устройств; новый UI группирует по status.
             "status": device.get("status") or "active",
+            "name": device.get("name") or "",
             "device_model": device.get("device_model") or "Неизвестная модель",
             "device_os": device.get("device_os") or "Неизвестно",
             "ver_os": device.get("ver_os") or "",
@@ -314,6 +316,34 @@ async def subscription_info(token: str, request: Request):
 
 
 @app.api_route(
+    f"{settings.PUBLIC_PREFIX}/{{token}}/devices",
+    methods=["GET", "HEAD"],
+    include_in_schema=False,
+)
+async def subscription_devices(token: str, request: Request):
+    require_legacy_links()
+    return await forward(
+        "devices", request_payload(request, token), head=request.method == "HEAD"
+    )
+
+
+@app.api_route(
+    f"{settings.PUBLIC_PREFIX}/{{token}}/analytics",
+    methods=["GET", "HEAD"],
+    include_in_schema=False,
+)
+async def subscription_analytics(
+    token: str, request: Request, start: str = "", end: str = ""
+):
+    require_legacy_links()
+    return await forward(
+        "analytics",
+        request_payload(request, token, start=start, end=end),
+        head=request.method == "HEAD",
+    )
+
+
+@app.api_route(
     f"{settings.PUBLIC_PREFIX}/{{token}}/usage",
     methods=["GET", "HEAD"],
     include_in_schema=False,
@@ -427,7 +457,9 @@ async def subscription_unknown_path(token: str, rest: str, request: Request):
     require_legacy_links()
     # Catch-all не должен перехватывать штатный redirect_slashes для рабочих
     # ссылок. Неизвестный путь со слешем остаётся 404, а не бесконечным redirect.
-    if rest.endswith("/") and rest[:-1] in (_CLIENT_TYPES | {"info", "usage"}):
+    if rest.endswith("/") and rest[:-1] in (
+        _CLIENT_TYPES | {"info", "usage", "devices", "analytics"}
+    ):
         return RedirectResponse(
             str(request.url.replace(path=request.url.path[:-1])), status_code=307
         )

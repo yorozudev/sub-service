@@ -8,6 +8,11 @@
     <span>{{ label }}</span>
   </button>
 {% endmacro %}
+{% macro analytics_icon() %}
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+    <path d="M4 20V10M12 20V4M20 20V14M2 20H22" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+{% endmacro %}
 <!DOCTYPE html>
 <html lang="ru">
   <head>
@@ -90,6 +95,16 @@
         const i = Math.floor(Math.log(bytes) / Math.log(k))
         return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`
       }
+      function dateInputValue(date) {
+        const year = date.getFullYear()
+        const month = String(date.getMonth() + 1).padStart(2, '0')
+        const day = String(date.getDate()).padStart(2, '0')
+        return `${year}-${month}-${day}`
+      }
+      const analyticsEnd = new Date()
+      const analyticsStart = new Date(analyticsEnd)
+      analyticsStart.setDate(analyticsStart.getDate() - 30)
+
       document.addEventListener('alpine:init', () => {
         Alpine.data('subscriptionManager', () => ({
           user: userData,
@@ -104,6 +119,14 @@
           revokingId: null,
           showRevokeModal: false,
           selectedDevice: null,
+          analyticsStart: dateInputValue(analyticsStart),
+          analyticsEnd: dateInputValue(analyticsEnd),
+          analyticsRows: [],
+          analyticsLoading: false,
+          analyticsLoaded: false,
+          analyticsError: '',
+          analyticsRequestId: 0,
+          deviceNamesTimer: null,
           // уведомление «скопировано» вверху экрана (NPVPN-2315), как тост в вебе
           toast: '',
           toastKind: 'success',
@@ -288,6 +311,66 @@
             }
           },
 
+          async loadAnalytics() {
+            const requestId = ++this.analyticsRequestId;
+            this.analyticsLoading = true;
+            this.analyticsError = '';
+            try {
+              const query = new URLSearchParams({ start: this.analyticsStart, end: this.analyticsEnd });
+              const response = await fetch(`/{{ sub_path }}/{{ token }}/analytics?${query}`, {
+                cache: 'no-store',
+                referrerPolicy: 'no-referrer',
+                headers: { 'Accept': 'application/json' }
+              });
+              if (!response.ok) throw new Error(`analytics failed: ${response.status}`);
+              const data = await response.json();
+              if (requestId !== this.analyticsRequestId) return;
+              this.analyticsRows = Array.isArray(data.rows) ? data.rows : [];
+              this.analyticsLoaded = true;
+            } catch {
+              if (requestId === this.analyticsRequestId) {
+                this.analyticsError = 'Не удалось загрузить аналитику. Попробуйте ещё раз.';
+                this.analyticsLoaded = true;
+              }
+            } finally {
+              if (requestId === this.analyticsRequestId) this.analyticsLoading = false;
+            }
+          },
+
+          get analyticsTotal() {
+            return this.analyticsRows.reduce((total, row) => total + Number(row.used_traffic || 0), 0);
+          },
+
+          async refreshDeviceNames() {
+            if (document.visibilityState === 'visible' && this.pageState !== 'revoked') {
+              try {
+                const response = await fetch(`/{{ sub_path }}/{{ token }}/devices`, {
+                  cache: 'no-store',
+                  referrerPolicy: 'no-referrer',
+                  headers: { 'Accept': 'application/json' }
+                });
+                if (response.ok) {
+                  const data = await response.json();
+                  const fresh = new Map((data.devices || []).map(device => [device.id, device]));
+                  this.devices = this.devices.map(device => {
+                    const update = fresh.get(device.id);
+                    return update ? { ...device, ...update, status: device.status } : device;
+                  });
+                  this.analyticsRows = this.analyticsRows.map(row => {
+                    const update = fresh.get(row.device_id);
+                    return update ? {
+                      ...row,
+                      device_name: update.name || update.device_model || `Устройство #${row.device_id}`
+                    } : row;
+                  });
+                }
+              } catch {
+                // Оффлайн: оставляем имена из последнего закэшированного HTML.
+              }
+            }
+            this.deviceNamesTimer = setTimeout(() => this.refreshDeviceNames(), 15000);
+          },
+
           osOptions: [
             { id: 'QR', name: 'QR-код', platform: null },
             { id: 'iOS', name: 'iOS', platform: 'ios' },
@@ -323,6 +406,10 @@
               if (detectedOs) this.selectedOs = detectedOs.id;
             }
             document.title = `${this.user.username} - Настройка VPN`;
+            this.$watch('currentPage', page => {
+              if (page === 'analytics' && !this.analyticsLoaded && !this.analyticsLoading) this.loadAnalytics();
+            });
+            if (this.pageState !== 'revoked' && typeof document.visibilityState === 'string') this.refreshDeviceNames();
               if (window.history.state?.subscriptionDeviceRemoval) {
                   const { subscriptionDeviceRemoval, ...historyState } = window.history.state;
                   window.history.replaceState(historyState, '');
@@ -818,6 +905,15 @@ get alternativeApps() {
             </button>
 
             <button
+              @click="currentPage = 'analytics'"
+              class="sidebar-nav__item"
+              :class="{ 'sidebar-nav__item--active': currentPage === 'analytics' }"
+            >
+              {{ analytics_icon() }}
+              <span>Аналитика</span>
+            </button>
+
+            <button
               @click="currentPage = 'settings'"
               class="sidebar-nav__item"
               :class="{ 'sidebar-nav__item--active': currentPage === 'settings' }"
@@ -932,6 +1028,13 @@ get alternativeApps() {
               </h2>
               {{ header_actions }}
             </div>
+          </div>
+          <div x-show="currentPage === 'analytics'" class="page-header">
+            <div class="page-header__top">
+              <h2 class="page-title">Аналитика</h2>
+              {{ header_actions }}
+            </div>
+            <p class="analytics-subtitle">Трафик устройств по нодам за выбранный период</p>
           </div>
           {# Без устройств на десктопе контент по центру без заголовка; на мобилке шапка нужна —
              в ней вход в поддержку (NPVPN-2314). #}
@@ -1183,6 +1286,64 @@ get alternativeApps() {
             {% if page_state in ("expired", "revoked") %}{{ info_card(page_state) }}{% endif %}
           </main>
     
+          <main x-show="currentPage === 'analytics'" class="analytics-stack">
+            <form class="analytics-filters" @submit.prevent="loadAnalytics()">
+              <label class="analytics-filter">
+                <span>С</span>
+                <input type="date" x-model="analyticsStart" :max="analyticsEnd" required aria-label="Начальная дата">
+              </label>
+              <label class="analytics-filter">
+                <span>По</span>
+                <input type="date" x-model="analyticsEnd" :min="analyticsStart" :max="dateInputValue(new Date())" required aria-label="Конечная дата">
+              </label>
+              <button type="submit" class="dark-btn analytics-filters__apply" :disabled="analyticsLoading">
+                Показать
+              </button>
+            </form>
+
+            <section class="analytics-card" aria-live="polite">
+              <div class="analytics-state" x-show="analyticsLoading">
+                <span>Загружаем трафик…</span>
+              </div>
+              <div class="analytics-state analytics-state--error" x-show="!analyticsLoading && analyticsError" role="alert">
+                <p x-text="analyticsError"></p>
+                <button type="button" class="text-btn" @click="loadAnalytics()">Повторить</button>
+              </div>
+              <div class="analytics-state" x-show="!analyticsLoading && !analyticsError && analyticsLoaded && analyticsRows.length === 0">
+                <p>За выбранный период трафика нет</p>
+                <span>Новые данные появятся после следующих замеров на нодах.</span>
+              </div>
+              <template x-if="!analyticsLoading && !analyticsError && analyticsRows.length > 0">
+                <div>
+                  <div class="analytics-total">
+                    <span>Всего за период</span>
+                    <strong x-text="bytesFormat(analyticsTotal)"></strong>
+                  </div>
+                  <div class="analytics-table" role="table" aria-label="Трафик устройств по нодам">
+                    <div class="analytics-table__header" role="row">
+                      <span role="columnheader">Устройство</span>
+                      <span role="columnheader">Нода</span>
+                      <span role="columnheader">Трафик</span>
+                    </div>
+                    <template x-for="row in analyticsRows" :key="`${row.device_id}:${row.node_id}:${row.node_name}`">
+                      <div class="analytics-row" role="row">
+                        <div class="analytics-row__device" role="cell">
+                          <span x-text="row.device_name"></span>
+                          <small x-show="row.device_name !== row.device_model" x-text="row.device_model"></small>
+                        </div>
+                        <div class="analytics-row__node" role="cell">
+                          <span x-text="row.node_name"></span>
+                          <small x-show="row.cascade">расход измерен на выходной ноде</small>
+                        </div>
+                        <strong class="analytics-row__traffic" role="cell" x-text="bytesFormat(row.used_traffic)"></strong>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </section>
+          </main>
+
           <main x-show="currentPage === 'devices'" :class="{ 'main--centered': deviceCount === 0 }">
             <div class="device-groups" x-show="deviceCount > 0">
               <template x-for="group in deviceGroups" :key="group.status">
@@ -1216,9 +1377,10 @@ get alternativeApps() {
                           </div>
 
                           <div class="device-card__info">
-                            <div class="device-card__name" x-text="device.device_model"></div>
+                            <div class="device-card__name" x-text="device.name || device.device_model"></div>
 
                             <div class="device-card__os" :class="{ 'device-card__os--limited': group.status === 'limited' }">
+                              <span x-show="device.name" x-text="device.device_model + ' · '"></span>
                               <span x-text="device.device_os"></span>
                               <span x-show="device.user_agent" x-text="device.user_agent ? ' · ' + formatUserAgent(device.user_agent) : ''"></span>
                               <span class="device-card__limit-notice" x-show="group.status === 'limited'"> · Без доступа к VPN</span>
@@ -1232,7 +1394,7 @@ get alternativeApps() {
                           type="button"
                           class="device-card__delete"
                           title="Удалить устройство"
-                          :aria-label="`Удалить устройство ${device.device_model}`"
+                          :aria-label="`Удалить устройство ${device.name || device.device_model}`"
                           :disabled="revokingId === device.id"
                           @click="openRevokeModal(device)"
                         >
@@ -1343,6 +1505,15 @@ get alternativeApps() {
                 <path d="M6 7.5002V7.2002C6 6.08009 6 5.51962 6.21799 5.0918C6.40973 4.71547 6.71547 4.40973 7.0918 4.21799C7.51962 4 8.08009 4 9.2002 4H17.8002C18.9203 4 19.4796 4 19.9074 4.21799C20.2837 4.40973 20.5905 4.71547 20.7822 5.0918C21 5.5192 21 6.07899 21 7.19691V13.8031C21 14.921 21 15.48 20.7822 15.9074C20.5905 16.2837 20.2839 16.5905 19.9076 16.7822C19.4802 17 18.921 17 17.8031 17H10.5M3 16.8002V11.2002C3 10.0801 3 9.51962 3.21799 9.0918C3.40973 8.71547 3.71547 8.40973 4.0918 8.21799C4.51962 8 5.08009 8 6.2002 8H6.80019C7.9203 8 8.47957 8 8.9074 8.21799C9.28372 8.40973 9.59048 8.71547 9.78223 9.0918C10 9.5192 10 10.079 10 11.1969V16.8031C10 17.921 10 18.48 9.78223 18.9074C9.59048 19.2837 9.28372 19.5905 8.9074 19.7822C8.47999 20 7.921 20 6.80309 20H6.19691C5.07899 20 4.5192 20 4.0918 19.7822C3.71547 19.5905 3.40973 19.2837 3.21799 18.9074C3 18.4796 3 17.9203 3 16.8002Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
               <span class="floating-nav__name">Устройства</span>
+          </button>
+
+          <button
+              @click="currentPage = 'analytics'"
+              class="floating-nav__item"
+              :class="{ 'floating-nav__item--active': currentPage === 'analytics' }"
+          >
+              {{ analytics_icon() }}
+              <span class="floating-nav__name">Аналитика</span>
           </button>
 
           <button

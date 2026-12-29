@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Response
@@ -97,6 +98,14 @@ def refresh_subscription(replica: Replica, token: str) -> None:
     page = base_payload(token, accept="text/html")
     fetch_and_cache(replica, "render", page)
     fetch_and_cache(replica, "info", base_payload(token))
+    fetch_and_cache(replica, "devices", base_payload(token))
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=30)
+    fetch_and_cache(
+        replica,
+        "analytics",
+        base_payload(token, start=start.isoformat(), end=end.isoformat()),
+    )
 
     for device in replica.batch_devices(token):
         # UA-вариант сохраняет поведение текущего /sub/{token}; явные форматы

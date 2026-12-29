@@ -475,6 +475,28 @@ get alternativeApps() {
             return [app.id, app.scheme].map(value => value?.toLowerCase())
               .find(value => value === 'happ' || value === 'incy');
           },
+          iosOptions(app) {
+            const direct = [];
+            const store = [];
+            const seen = new Set();
+            for (const link of this.installButtons(app)) {
+              if (seen.has(link.url)) continue;
+              seen.add(link.url);
+              const kind = this.installLinkKind(link.url);
+              if (kind === 'store') {
+                store.push({ url: link.url, label: this.downloadLabel('App Store', link.region) });
+              } else {
+                direct.push({ url: link.url, kind, label: this.installButtonLabel(app, link, kind) });
+              }
+            }
+            return { app, officialSite: this.siteLinkAsIcon(app)?.url, direct, store };
+          },
+          get iosPrimaryOptions() {
+            return this.primaryApps.map(app => this.iosOptions(app));
+          },
+          get iosAlternativeOptions() {
+            return this.alternativeApps.map(app => this.iosOptions(app));
+          },
           macArchitecture(url) {
             const file = url.pathname.split('/').pop()?.toLowerCase() || '';
             if (/[-_.](arm64|aarch64)(?=[-_.]|$)/.test(file)) return 'arm64';

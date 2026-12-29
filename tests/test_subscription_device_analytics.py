@@ -144,3 +144,10 @@ def test_analytics_static_page_contains_tab_and_date_controls():
     assert "refreshDeviceNames" in html
     assert "Переименовать" not in html
     assert "расход измерен на выходной ноде" not in html
+    assert "Период анализа" in html
+    assert 'x-for="group in analyticsDevices"' in html
+    assert '<details class="analytics-device">' in html
+    assert "Итого по устройству" in html
+    assert "get analyticsDevices()" in html
+    assert "group.total += Number(row.used_traffic || 0)" in html
+    assert "return this.analyticsRows.reduce" in html
